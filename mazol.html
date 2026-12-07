@@ -53676,4 +53676,128 @@ FPS 게임은 하지 않는 게 좋겠습니다.
 </div>
 </div>
 </details></div>
-<script>(function(){    var tag = document.createElement('script');    tag.src = "https://www.youtube.com/iframe_api";    var firstScriptTag = document.getElementsByTagName('script')[0];    firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);    var ytPlayers = [];    var oldReady = window.onYouTubeIframeAPIReady;    window.onYouTubeIframeAPIReady = function() {        if(typeof oldReady === 'function') oldReady();        var iframes = document.querySelectorAll('#tistoryRoll20Wrapper iframe[src*="youtube.com"]');        iframes.forEach(function(iframe) {            var player = new YT.Player(iframe, {                events: { 'onStateChange': onPlayerStateChange }            });            ytPlayers.push(player);        });    };    function onPlayerStateChange(event) {        if (event.data == YT.PlayerState.PLAYING) {            ytPlayers.forEach(function(player) {                if (player !== event.target && typeof player.pauseVideo === 'function') {                    player.pauseVideo();                }            });        }    }})();</script>
+<script>
+(function() {
+  const YT_SELECTOR = 'iframe[src*="youtube.com/embed"], iframe[src*="youtube-nocookie.com/embed"]';
+  const lastStates = new WeakMap();
+  const connected = new WeakSet();
+  let uid = 1;
+
+  function getYouTubeIframes(root = document) {
+    return Array.from(root.querySelectorAll(YT_SELECTOR));
+  }
+
+  // 유튜브 iframe과 통신 연결 (로딩 지연 대비 재시도 포함)
+  function connectIframe(iframe) {
+    const id = iframe.dataset.ytUid || (iframe.dataset.ytUid = String(uid++));
+    let attempts = 0;
+
+    const ping = () => {
+      if (!iframe.contentWindow || connected.has(iframe.contentWindow) || attempts >= 8) {
+        clearInterval(timer);
+        return;
+      }
+      iframe.contentWindow.postMessage(
+        JSON.stringify({ event: 'listening', id: id, channel: 'widget' }),
+        '*'
+      );
+      attempts++;
+    };
+
+    const timer = setInterval(ping, 500);
+    ping();
+  }
+
+  // 특정 iframe 일시정지 명령 전송
+  function pauseIframe(iframe) {
+    if (!iframe.contentWindow) return;
+    iframe.contentWindow.postMessage(
+      JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }),
+      '*'
+    );
+  }
+
+  function setupIframe(iframe) {
+    if (iframe.dataset.ytReady) return;
+    iframe.dataset.ytReady = '1';
+
+    // enablejsapi=1 파라미터 자동 추가
+    try {
+      const url = new URL(iframe.src, window.location.href);
+      if (url.searchParams.get('enablejsapi') !== '1') {
+        url.searchParams.set('enablejsapi', '1');
+        iframe.src = url.toString();
+      }
+    } catch (e) {
+      return;
+    }
+
+    // 로드가 완료될 때마다(스크롤 지연 로딩 포함) 통신 연결
+    iframe.addEventListener('load', () => connectIframe(iframe));
+    connectIframe(iframe);
+  }
+
+  // 모든 유튜브 iframe에서 오는 재생 상태 메시지 수신
+  window.addEventListener('message', (event) => {
+    if (
+      event.origin !== 'https://www.youtube.com' &&
+      event.origin !== 'https://www.youtube-nocookie.com'
+    ) {
+      return;
+    }
+
+    if (event.source) {
+      connected.add(event.source);
+    }
+
+    let data;
+    try {
+      data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+    } catch (e) {
+      return;
+    }
+    if (!data) return;
+
+    // 재생 상태 추출 (1 = 재생 중)
+    let state = null;
+    if (data.event === 'infoDelivery' && data.info && typeof data.info.playerState === 'number') {
+      state = data.info.playerState;
+    } else if (data.event === 'onStateChange' && typeof data.info === 'number') {
+      state = data.info;
+    }
+
+    if (state === null) return;
+
+    const prevState = lastStates.get(event.source);
+    lastStates.set(event.source, state);
+
+    // 어떤 영상이든 새로 재생을 시작하면, 그 영상을 제외한 모든 유튜브 정지
+    if (state === 1 && prevState !== 1) {
+      getYouTubeIframes().forEach((iframe) => {
+        if (iframe.contentWindow && iframe.contentWindow !== event.source) {
+          pauseIframe(iframe);
+        }
+      });
+    }
+  });
+
+  // 1) 현재 페이지의 모든 유튜브 영상 설정
+  getYouTubeIframes().forEach(setupIframe);
+
+  // 2) 나중에 동적으로 추가되는 유튜브 영상도 자동 감지
+  const observer = new MutationObserver((mutations) => {
+    mutations.forEach((mutation) => {
+      mutation.addedNodes.forEach((node) => {
+        if (node.nodeType !== 1) return;
+        if (node.matches && node.matches(YT_SELECTOR)) {
+          setupIframe(node);
+        } else if (node.querySelectorAll) {
+          getYouTubeIframes(node).forEach(setupIframe);
+        }
+      });
+    });
+  });
+
+  observer.observe(document.body, { childList: true, subtree: true });
+})();
+</script>
